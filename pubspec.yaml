@@ -44,6 +44,10 @@ dependencies:
   # permission_handler: 用于在运行时请求相机和存储权限
   permission_handler: ^11.3.1
 
+  # image: 纯 Dart 图像处理库，用于拍下照片后在 CPU 上重新应用
+  # 滤镜/卷积/模糊，保留相机原生分辨率
+  image: ^4.5.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

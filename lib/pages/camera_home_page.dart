@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/aspect_ratio_mode.dart';
+import '../services/image_processor.dart';
 import '../services/system_nav_service.dart';
 import '../widgets/camera_preview_area.dart';
 import '../widgets/control_panel.dart';
@@ -179,10 +180,32 @@ class _CameraHomePageState extends State<CameraHomePage> {
       final XFile image = await _controller!.takePicture();
       await File(image.path).copy(path);
 
+      // ---- 构造 CPU 后处理配置 ----
+      // 从当前选中滤镜取出 matrix / blendColor / blendMode
+      final filter = demoFilters[_selectedFilterIndex];
+      // 反色滤镜：blendColor 非空且 blendMode == BlendMode.difference
+      final isInverse =
+          filter.blendColor != null &&
+          filter.blendMode == BlendMode.difference;
+
+      final config = ProcessConfig(
+        srcPath: path,
+        brightness: _brightness,
+        contrast: _contrast,
+        saturation: _saturation,
+        hue: _hue,
+        blur: _blur,
+        filterMatrix: filter.matrix, // null 时表示非矩阵滤镜
+        isInverse: isInverse,
+        convKernelSize: _convKernelSize,
+        convIntensity: _convIntensity,
+        convType: _convType,
+      );
+
       if (mounted) {
         await Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => PicturePreviewPage(imagePath: path),
+            builder: (_) => PicturePreviewPage(config: config),
           ),
         );
       }
