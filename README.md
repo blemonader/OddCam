@@ -1,17 +1,99 @@
-# odd_cam
+# OddCam
 
-A new Flutter project.
+[下载 Android 正式版](https://github.com/blemonader/OddCam/releases/latest) · [更新日志](CHANGELOG.md) · [隐私政策](PRIVACY.md) · [用户协议](TERMS.md)
 
-## Getting Started
+**1.2.0** · 22 款滤镜（含原片） · 11 个实验调节项 · 15 种怪效
 
-This project is a starting point for a Flutter application.
+如果手机装过早期开发包，请先备份应用目录中的作品。此次启用独立正式签名，系统可能要求先卸载签名不同的开发包才能安装。
 
-A few resources to get you started if this is your first Flutter project:
+OddCam 是一款用 Flutter 编写的实验相机。试着把人像压成黑白剪影，把墙面变成浮雕，或者让夜街只剩发光的轮廓。照片在本机处理，Android 还支持录制带效果的静音 MP4。
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## 从滤镜开始实验
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+打开相机默认显示滤镜页，画面从原片开始。点骰子会替换当前组合，随机选一款实验滤镜，加入两项调节，有时还会混入一种怪效。右侧复原键一次清除所有画面效果，保留镜头和画幅。
+
+| 想要的画面 | 从这些滤镜开始 | 试着再调一点 |
+| --- | --- | --- |
+| 旧电视与街机 | 坏磁带、街机幽灵 | 加大分色，降低扫描线，再叠加漫画网点 |
+| 深夜监控 | 夜视菌落、深海来电 | 拉高隧道压暗四角，用波纹扭曲直线 |
+| 对称怪像 | 血月、平行房间 | 镜折调到 100%，把半张脸拼成整张 |
+| 暗房实验 | 骨瓷、过期底片、复印事故 | 改变曝光反转和断色，叠加等高线 |
+| 迷幻色彩 | 虫洞、神经串线、酸性梦境 | 试试旋涡和重影，最后混入 30% 棱镜谱 |
+
+「调节」的前十一项是分色、波纹、旋涡、镜折、重影、像素块、扫描线、曝光反转、断色、隧道和撕裂。下面保留了原有的五项基础调节。每款实验滤镜自带一组滑条值，手动修改的项目会覆盖预设并随切换保留，包括手动调到零的项目。点滑条旁的撤销箭头可恢复当前滤镜的这一项。选「原片」只撤掉滤镜预设，想完全清空请点复原键。
+
+## 第一次拍摄
+
+1. 首次进入请阅读协议，选择同意后再授予相机权限。可通过顶部信息图标查看协议或撤回。在底部「怪效」中选择「二值化」，把强度调到 100%，对着有明暗分界的场景移动阈值。阈值越高，黑色区域越大。
+2. 在「调节」调亮度、对比度、饱和度、色调或模糊，在「滤镜」叠加黑白、反色等预设。选「怪效 → 关闭」可单独保留调色。
+3. 用右上角按钮切换取景比例。点底部快门拍照，在预览页选择保存或重拍。
+4. Android 8.0 及以上可点左上角红色摄像机开始录像。录制期间锁定参数，点取景框下方的「停止录像」保存。第一段建议录 5 秒，过短可能无法封装。
+
+| 怪效 | 原理 | 建议起点 |
+| --- | --- | --- |
+| 二值化 | 按亮度阈值分成黑白两色 | 阈值 50%，强度 100% |
+| 浮雕 | 用对角方向的像素差模拟凹凸 | 间距 2 px，叠加黑白 |
+| 电光轮廓 | 逐颜色通道计算 Sobel 梯度 | 间距 1 px，对准霓虹灯或窗框 |
+| 异星热像 | 将亮度映射为蓝、青、黄、红的伪彩色 | 强度 90%，不具备测温功能 |
+| 漫画网点 | 用亮度控制白色网点面积 | 强度 85%，拍明暗层次丰富的场景 |
+| 等高线 | 每隔一段亮度绘制白线 | 强度 65%，先加少量模糊 |
+| 棱镜谱 | 将亮度循环映射为彩虹色 | 强度 40%，保留部分底色 |
+
+### 空间变形与印刷效果
+
+- 万花筒、复眼会重复取景。把一个亮点放到画面中心附近，移动手机观察对称图案。
+- 鱼眼泡放大画面中心，水波洞按半径制造波纹。可以试试拍建筑或瓷砖。
+- 碎玻璃沿竖条折射，裂隙沿横条错位。叠加坏磁带可获得信号断裂感，调低撕裂滑条能减弱横向跳变。
+- 点阵屏将 RGB 通道分拆成独立小格，木刻用斜线宽度表现亮度。两者都可以用强度滑条混回原图。
+
+## 平台与保存位置
+
+- **Android** 为主要开发目标。Android 10 及以上优先写入系统媒体库的 `Pictures/OddCam` 和 `Movies/OddCam`。旧版本或媒体库写入失败时保留应用内文件，保存提示会显示路径。卸载前请备份应用内文件。
+- **iOS** 提供拍照代码，照片存在应用文稿目录，可通过「文件」访问。尚未验证 iOS 构建，录像目前只实现了 Android 版本。
+- **实时怪效** 依赖 Flutter Impeller 的 `ImageFilter.shader`。不支持时仍可进行照片后处理，应用会提示并阻止录制缺失特效的视频。
+- **录像** 使用 Android PixelCopy 读取应用自己的取景区域，交给 MediaRecorder 编码为 H.264 MP4。长边上限 960 px，编码目标 24 fps，实际帧率取决于设备。没有音轨，无需麦克风权限。录制时请保持窗口尺寸不变。
+- 照片以 JPEG 保存。取景与成片的像素密度、模糊算法、前置镜像和压缩可能引起差异。二值化经过有损编码后，边缘可能出现灰阶。
+- Chrome 和桌面平台不在当前支持范围内。仓库保留了部分 Flutter 平台模板。
+
+## 开发
+
+本次 Android 正式构建使用 Flutter 3.41.9、Dart 3.11.5、JDK 17 和 Android SDK。克隆项目后，在项目根目录执行以下命令。
+
+```sh
+flutter doctor
+flutter pub get
+flutter analyze
+flutter test
+flutter build apk --release
+flutter build appbundle --release
+```
+
+构建前请在仓库外准备正式签名。将环境变量 `ODDCAM_SIGNING_PROPERTIES` 指向本地 Java properties 文件，包含 `storeFile`（绝对路径，Windows 使用正斜线）、`storePassword`、`keyAlias` 和 `keyPassword`。Windows 默认读取用户目录下的 `AppData/Local/OddCam/Signing/key.properties`。请单独备份密钥和密码，切勿提交到 Git。正式构建不会回退到调试签名。
+
+APK 在 `build/app/outputs/flutter-apk/app-release.apk`，应用商店用的 AAB 在 `build/app/outputs/bundle/release/app-release.aab`。官方 Release 只分发 APK 和校验文件。商店提交前还需完成账号验证、商店数据声明、权限核对和目标设备测试，详情见 [发布检查](RELEASING.md)。
+
+## 代码导航
+
+- `lib/pages/camera_home_page.dart` 管理相机、权限、拍摄状态与录像通道。
+- `lib/widgets/control_panel.dart` 提供调节、滤镜与怪效三个面板。
+- `lib/filters/filter_data.dart` 保存滤镜配色和滑条预设。新增调节时请同步修改 `lib/adjustments/distortion.dart` 和 `lib/shaders/distortion.frag`，保持 Dial 枚举与着色器参数顺序一致。
+- `lib/widgets/camera_preview_area.dart` 负责居中裁切，依次应用模糊、颜色矩阵或反色、画面变形和色彩调节、最终怪效。
+- `lib/services/image_processor.dart` 在后台 isolate 中校正照片方向、裁切并执行相应的 CPU 处理。
+- `android/app/src/main/kotlin/com/oddcam/odd_cam/` 中的 `PreviewRecorder.kt` 负责视频，`MainActivity.kt` 注册平台通道并写入系统媒体库。
+
+添加怪效时，请同步更新 `lib/models/odd_effect.dart`、`lib/shaders/convolution.frag` 与 CPU 处理逻辑。枚举顺序决定传给着色器的编号。提交改动时请附上测试，涉及设备兼容性时请注明机型、系统和 Flutter 版本。
+
+## 真机验收清单
+
+- [ ] 首次拒绝协议、同意、撤回、再次同意、相机拒绝后重试、前后摄像头切换和后台恢复。
+- [ ] 四种画幅下检查照片方向、构图和前置镜像。
+- [ ] 选择坏磁带，检查色偏和横向撕裂。让模糊和分色反复跨过零，检查闪帧。把扫描线调到零，切换夜视菌落，确认扫描线仍为零。点撤销后应恢复至 38%。
+- [ ] 检查虫洞、平行房间在不同画幅下的旋涡中心和对称轴。比较拍照和录像的输出。
+- [ ] 录制二值化与浮雕各一段，在系统播放器回放，确认画面连续、方向正确、没有按钮或黑屏。
+- [ ] 检查相册中的照片和视频，测试连续录像及切到后台时的保存行为。
+
+离线像素测试覆盖阈值、边界采样、间距、强度和伪彩色映射。GPU 预览、真机编码及相册写入仍需设备验证。
+
+## 许可证
+
+项目采用 [MIT 许可证](LICENSE)。第三方依赖保留各自的许可证。

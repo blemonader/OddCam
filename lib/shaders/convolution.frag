@@ -1,89 +1,72 @@
-// ============================================================
-// 卷积效果片段着色器（浮雕 / Sobel 边缘检测）
-// 来源：自己定义
-//
-// 该着色器用于 Flutter 的 ImageFiltered + ImageFilter.shader，
-// 对相机预览画面进行卷积运算，实现浮雕或边缘检测效果。
-//
-// uniforms 说明（由 Flutter 端通过 FragmentShader 设置）：
-//   child      —— 输入纹理（ImageFiltered 自动绑定的子组件渲染结果）
-//   size       —— 画布像素尺寸（用于计算纹素大小）
-//   uKernel    —— 卷积核大小（0 = 无效果，>0 = 启用卷积）
-//   uIntensity —— 效果强度（0~1，与原图混合）
-//   uType      —— 卷积类型（0 = 浮雕 Emboss，1 = Sobel 边缘检测）
-// ============================================================
-
-// Flutter 运行时效果头文件，提供 FlutterFragCoord() 等函数
-// 注意：不要加 #version 和 precision，由 include 自动处理
 #include <flutter/runtime_effect.glsl>
-
-// ---- uniforms：由 Flutter 端传入 ----
-uniform sampler2D child; // 输入纹理
-uniform vec2 size;       // 画布尺寸（像素）
-uniform float uKernel;   // 核大小（0 = 无效果）
-uniform float uIntensity; // 强度 0~1
-uniform float uType;     // 类型（0=浮雕 1=边缘检测）
-
-// 片元输出颜色
+uniform vec2 size;
+uniform float radius;
+uniform float strength;
+uniform float effect;
+uniform float threshold;
+uniform sampler2D child;
 out vec4 fragColor;
 
-/// 主函数：对每个像素执行卷积
+vec3 sampleAt(vec2 uv) {
+#ifdef IMPELLER_TARGET_OPENGLES
+  uv.y = 1.0 - uv.y;
+#endif
+  return texture(child, clamp(uv, 0.5 / size, 1.0 - 0.5 / size)).rgb;
+}
+
 void main() {
-  // 当前像素的 UV 坐标（0~1）
-  // FlutterFragCoord() 返回当前片元在画布上的像素坐标（左下角为原点）
   vec2 uv = FlutterFragCoord().xy / size;
-
-  // ---- 核大小为 0 → 直接输出原图，不做任何处理 ----
-  if (uKernel < 0.5) {
-    fragColor = texture(child, uv);
-    return;
-  }
-
-  // 单个纹素（texel）的 UV 尺寸 = 1 / 画布像素尺寸
-  vec2 texel = 1.0 / size;
-
-  // ---- 采样 3x3 邻域的 9 个像素 ----
-  // 命名规则：t=top, b=bottom, l=left, r=right, c=center
-  vec4 c  = texture(child, uv);
-  vec4 tl = texture(child, uv + texel * vec2(-1.0, -1.0));
-  vec4 t  = texture(child, uv + texel * vec2( 0.0, -1.0));
-  vec4 tr = texture(child, uv + texel * vec2( 1.0, -1.0));
-  vec4 l  = texture(child, uv + texel * vec2(-1.0,  0.0));
-  vec4 r  = texture(child, uv + texel * vec2( 1.0,  0.0));
-  vec4 bl = texture(child, uv + texel * vec2(-1.0,  1.0));
-  vec4 b  = texture(child, uv + texel * vec2( 0.0,  1.0));
-  vec4 br = texture(child, uv + texel * vec2( 1.0,  1.0));
-
-  // 卷积结果
-  vec4 result;
-
-  if (uType < 0.5) {
-    // ========== 浮雕（Emboss）==========
-    // 浮雕核（光源从左上照射）：
-    //   [-1, -1,  0]
-    //   [-1,  1,  1]
-    //   [ 0,  1,  1]
-    // 原理：突出左上→右下方向的边缘差异，产生凹凸立体感。
-    result = -tl - t - l + c + r + b + br;
-    // 浮雕输出范围约 -1~1，加 0.5 偏移并缩放到 0~1，让中灰色作为基底
-    result = result * 0.5 + 0.5;
+  vec3 c = sampleAt(uv);
+  float y = dot(c, vec3(0.299, 0.587, 0.114));
+  vec3 result;
+  float side=min(size.x,size.y);
+  vec2 p=(uv-0.5)*size/side;
+  float r0=length(p);
+  if(effect>14.5){
+    float stripe=fract((uv.x*size.x+uv.y*size.y)*72.0/side);
+    result=vec3(1.0-step(y,stripe));
+  } else if(effect>13.5){
+    vec2 cell=fract(uv*size*90.0/side);
+    float sub=floor(cell.x*3.0);
+    result=c*(1.0-step(0.86,cell.y))*(1.0-step(vec3(0.5),abs(vec3(0.0,1.0,2.0)-sub)));
+  } else if(effect>12.5){
+    result=sampleAt(uv+vec2(0.12*sin(floor(uv.y*20.0)*2.3),(0.5-fract(uv.y*20.0))*0.045));
+  } else if(effect>11.5){
+    result=sampleAt(0.5+(uv-0.5)*(1.0+0.13*sin(r0*83.0)));
+  } else if(effect>10.5){
+    result=sampleAt(uv+vec2((0.5-fract(uv.x*14.0))*0.115,sin(floor(uv.x*14.0)*5.0)*0.075));
+  } else if(effect>9.5){
+    result=sampleAt(1.0-abs(mod(uv*3.0,2.0)-1.0));
+  } else if(effect>8.5){
+    result=sampleAt(0.5+(uv-0.5)*(0.28+0.72*min(1.0,r0*2.0)));
+  } else if(effect>7.5){
+    float a=abs(mod(atan(p.y,p.x+0.000001)+0.52359878,1.04719755)-0.52359878);
+    float folded=0.48-abs(mod(r0,0.96)-0.48);
+    result=sampleAt(0.5+folded*vec2(cos(a),sin(a))*side/size);
+  } else if (effect < 1.5) {
+    result = vec3(step(threshold, y));
+  } else if (effect > 6.5) {
+    result = 0.5+0.5*cos(6.2831853*(2.0*y+vec3(0.0,0.33333333,0.66666667)));
+  } else if (effect > 5.5) {
+    result = vec3(1.0-step(0.105,abs(fract(y*10.0+0.5)-0.5)));
+  } else if (effect > 4.5) {
+    vec2 q = fract(FlutterFragCoord().xy*68.0/min(size.x,size.y))-0.5;
+    result = vec3(1.0-step(y*0.42,dot(q,q)));
+  } else if (effect > 3.5) {
+    result = clamp(1.5 - abs(4.0*y - vec3(3.0,2.0,1.0)),0.0,1.0);
   } else {
-    // ========== Sobel 边缘检测 ==========
-    // 水平梯度 Gx 核：
-    //   [-1, 0, 1]
-    //   [-2, 0, 2]
-    //   [-1, 0, 1]
-    vec4 gx = -tl - 2.0 * l - bl + tr + 2.0 * r + br;
-    // 垂直梯度 Gy 核：
-    //   [-1, -2, -1]
-    //   [ 0,  0,  0]
-    //   [ 1,  2,  1]
-    vec4 gy = -tl - 2.0 * t - tr + bl + 2.0 * b + br;
-    // 梯度幅值 = sqrt(Gx² + Gy²)，边缘越明显幅值越大
-    result = sqrt(gx * gx + gy * gy);
+    vec2 x = vec2(radius / size.x, 0.0);
+    vec2 d = vec2(0.0, radius / size.y);
+    vec3 tl = sampleAt(uv-x-d), t = sampleAt(uv-d), tr = sampleAt(uv+x-d);
+    vec3 l = sampleAt(uv-x), r = sampleAt(uv+x);
+    vec3 bl = sampleAt(uv-x+d), b = sampleAt(uv+d), br = sampleAt(uv+x+d);
+    if (effect < 2.5) {
+      result = 0.5 + 0.5 * (r+b+br-tl-t-l);
+    } else {
+      vec3 gx = tr+2.0*r+br-tl-2.0*l-bl;
+      vec3 gy = bl+2.0*b+br-tl-2.0*t-tr;
+      result = sqrt(gx*gx+gy*gy);
+    }
   }
-
-  // ---- 强度混合：原图 与 卷积结果 按 uIntensity 线性混合 ----
-  // mix(a, b, t) = a * (1-t) + b * t
-  fragColor = mix(c, result, uIntensity);
+  fragColor = vec4(mix(c,clamp(result,0.0,1.0),strength),1.0);
 }

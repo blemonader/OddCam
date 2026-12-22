@@ -12,6 +12,7 @@
 // ============================================================
 
 import 'dart:io';
+import '../services/gallery.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -58,6 +59,13 @@ class _PicturePreviewPageState extends State<PicturePreviewPage> {
       if (mounted) {
         setState(() => _error = e.toString());
       }
+    } finally {
+      // The camera plugin owns a temporary capture, not a gallery original.
+      try {
+        await File(widget.config.srcPath).delete();
+      } on FileSystemException {
+        debugPrint('原片缓存清理失败');
+      }
     }
   }
 
@@ -71,6 +79,11 @@ class _PicturePreviewPageState extends State<PicturePreviewPage> {
         children: [
           // 主内容区：根据状态切换"处理中"/"处理完显示"/"出错"
           _buildContent(),
+          const Positioned(
+            top: 32,
+            left: 12,
+            child: BackButton(color: Colors.white),
+          ),
           // 底部操作按钮（只在处理完成后显示）
           if (_processedBytes != null)
             Positioned(
@@ -163,13 +176,13 @@ class _PicturePreviewPageState extends State<PicturePreviewPage> {
     if (_processedBytes == null) return;
     try {
       final dir = await getApplicationDocumentsDirectory();
-      final filename =
-          'IMG_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final filename = 'IMG_${DateTime.now().millisecondsSinceEpoch}.jpg';
       final path = '${dir.path}/$filename';
       final file = File(path);
       await file.writeAsBytes(_processedBytes!);
+      final location = await publishCapture(path);
       if (mounted) {
-        _showToast('已保存: $path');
+        _showToast('已保存: $location');
         Navigator.of(context).pop();
       }
     } catch (e) {

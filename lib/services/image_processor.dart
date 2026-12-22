@@ -1,20 +1,5 @@
-// ============================================================
-// 图片 CPU 后处理器
-// 来源：自己定义
-//
-// 用途：拍下原始高分辨率 JPG 后，在 CPU 上重新应用与预览完全一致的
-// 滤镜链（模糊 → 颜色矩阵/反色 → 卷积），输出带效果的高分辨率 JPG。
-//
-// 算法对齐基准：
-//   - 颜色矩阵 → lib/adjustments/color_matrix.dart（buildColorMatrix + multiplyColorMatrices）
-//   - 卷积核   → lib/shaders/convolution.frag（浮雕/Sobel 定义）
-//   - 反色     → 预览端 ColorFilter.mode(Colors.white, BlendMode.difference)
-//
-// 流水线顺序与预览一致（lib/widgets/camera_preview_area.dart
-// 的 _applyLiveEffects + _applyConvolution 嵌套语义）：
-//   blur → 颜色矩阵（或反色）→ 卷积
-// ============================================================
-
+import '../adjustments/distortion.dart';
+import '../models/odd_effect.dart';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -29,6 +14,7 @@ import '../adjustments/color_matrix.dart';
 /// 不能直接访问 Flutter 绑定。当前只支持反色一种混合模式
 /// （BlendMode.difference + Colors.white），用 [isInverse] 标志简化。
 class ProcessConfig {
+  final Dials dials;
   final String srcPath; // 原始 JPG 文件路径
 
   // ---- 参数滑条（与预览端 State 字段一一对应）----
@@ -45,9 +31,12 @@ class ProcessConfig {
   // ---- 卷积参数 ----
   final double convKernelSize; // 0 = 无卷积
   final double convIntensity; // 0 ~ 100
-  final double convType; // 0 = 浮雕，1 = Sobel 边缘检测
+  final OddEffect effect;
+  final double threshold;
+  final double? aspect;
 
   const ProcessConfig({
+    this.dials = const {},
     required this.srcPath,
     required this.brightness,
     required this.contrast,
@@ -58,7 +47,9 @@ class ProcessConfig {
     required this.isInverse,
     required this.convKernelSize,
     required this.convIntensity,
-    required this.convType,
+    required this.effect,
+    required this.threshold,
+    this.aspect,
   });
 }
 
@@ -81,7 +72,19 @@ class ImageProcessor {
       throw StateError('图片解码失败: ${c.srcPath}');
     }
 
-    // decodeImage 返回的 JPG 已是 RGBA 8-bit 格式，无需转换
+    img = bakeOrientation(img);
+    final aspect = c.aspect;
+    if (aspect != null) {
+      final width = math.min(img.width, (img.height * aspect).round());
+      final height = math.min(img.height, (img.width / aspect).round());
+      img = copyCrop(
+        img,
+        x: (img.width - width) ~/ 2,
+        y: (img.height - height) ~/ 2,
+        width: width,
+        height: height,
+      );
+    }
 
     // ---- 2. 模糊 ----
     // 与 GPU 端一致：blur 滑条 0~100 → sigma=blur/10
@@ -109,20 +112,15 @@ class ImageProcessor {
     } else if (c.isInverse) {
       // 反色滤镜：对应预览端 ColorFilter.mode(white, BlendMode.difference)
       // 公式：result = |pixel - white| = |pixel - 255| = 255 - pixel
+      _applyColorMatrix(img, paramMatrix);
       _applyInverse(img);
     } else if (!_isIdentityMatrix(paramMatrix)) {
       // 无滤镜但有参数：应用参数矩阵
       _applyColorMatrix(img, paramMatrix);
     }
 
-    // ---- 4. 卷积（浮雕 / Sobel 边缘检测）----
-    if (c.convKernelSize > 0) {
-      _applyConvolution(
-        img,
-        type: c.convType.round(),
-        intensity: c.convIntensity / 100.0,
-      );
-    }
+    img = distort(img, c.dials);
+    applyEffect(img, c);
 
     // ---- 5. 编码为 JPG 返回 ----
     return encodeJpg(img, quality: 95);
@@ -192,25 +190,110 @@ class ImageProcessor {
     }
   }
 
-  /// 3x3 卷积（浮雕 / Sobel 边缘检测）
-  ///
-  /// 算法对齐 lib/shaders/convolution.frag：
-  ///   - 边界处理：clamp 坐标（与 GLSL texture 默认 clamp 一致）
-  ///   - 浮雕核(type=0)：[-1,-1,0; -1,1,1; 0,1,1]
-  ///     result = -tl - t - l + c + r + b + br
-  ///     输出 = result * 0.5 + 0.5（偏移到中灰）
-  ///   - Sobel(type=1)：水平梯度 Gx + 垂直梯度 Gy
-  ///     Gx = -tl - 2l - bl + tr + 2r + br
-  ///     Gy = -tl - 2t - tr + bl + 2b + br
-  ///     result = sqrt(Gx² + Gy²)
-  ///   - 强度混合：final = c * (1 - k) + result * k
-  ///
-  /// RGBA 四通道独立运算，与 GLSL vec4 语义一致
-  static void _applyConvolution(
-    Image img, {
-    required int type,
-    required double intensity,
-  }) {
+  // Apply the same normalized sampling map as convolution.frag. Keep the
+  // source immutable to avoid feeding transformed pixels into later samples.
+  static void _remap(Image image, OddEffect effect, double strength) {
+    final original = Image.from(image);
+    final w = image.width, h = image.height;
+    final side = math.min(w, h);
+    for (final pixel in image) {
+      final u = (pixel.x + .5) / w, v = (pixel.y + .5) / h;
+      final x = (u - .5) * w / side, y = (v - .5) * h / side;
+      final r = math.sqrt(x * x + y * y);
+      double sx = u, sy = v;
+      switch (effect) {
+        case OddEffect.kaleido:
+          const wedge = math.pi / 3;
+          final angle = ((math.atan2(y, x) + wedge / 2) % wedge - wedge / 2)
+              .abs();
+          final folded = .48 - (r % .96 - .48).abs();
+          sx = .5 + folded * math.cos(angle) * side / w;
+          sy = .5 + folded * math.sin(angle) * side / h;
+        case OddEffect.bubble:
+          final scale = .28 + .72 * (r * 2).clamp(0, 1);
+          sx = .5 + (u - .5) * scale;
+          sy = .5 + (v - .5) * scale;
+        case OddEffect.tiles:
+          sx = 1 - ((u * 3) % 2 - 1).abs();
+          sy = 1 - ((v * 3) % 2 - 1).abs();
+        case OddEffect.blinds:
+          sx = u + (.5 - (u * 14) % 1) * .115;
+          sy = v + math.sin((u * 14).floor() * 5) * .075;
+        case OddEffect.rings:
+          final scale = 1 + .13 * math.sin(r * 83);
+          sx = .5 + (u - .5) * scale;
+          sy = .5 + (v - .5) * scale;
+        case OddEffect.slit:
+          sx = u + .12 * math.sin((v * 20).floor() * 2.3);
+          sy = v + (.5 - (v * 20) % 1) * .045;
+        default:
+          throw StateError('Missing spatial mapping');
+      }
+      final sample = original.getPixel(
+        (sx * w).floor().clamp(0, w - 1),
+        (sy * h).floor().clamp(0, h - 1),
+      );
+      int blend(num a, num b) => (a + (b - a) * strength).round();
+      pixel.setRgb(
+        blend(pixel.r, sample.r),
+        blend(pixel.g, sample.g),
+        blend(pixel.b, sample.b),
+      );
+    }
+  }
+
+  @visibleForTesting
+  static void applyEffect(Image img, ProcessConfig config) {
+    final effect = config.effect;
+    final intensity = config.convIntensity / 100;
+    if (effect == OddEffect.off || intensity == 0) return;
+    if (effect.remap) {
+      _remap(img, effect, intensity);
+      return;
+    }
+    if (!effect.spatial) {
+      for (final p in img) {
+        final y = (299 * p.r + 587 * p.g + 114 * p.b) / 255000;
+        int channel(num original, int peak) {
+          final double value;
+          switch (effect) {
+            case OddEffect.matrix:
+              final pitch = math.min(img.width, img.height) / 90;
+              final x = ((p.x + .5) / pitch) % 1;
+              final yy = ((p.y + .5) / pitch) % 1;
+              value = yy < .86 && (x * 3).floor() == 3 - peak
+                  ? original / 255
+                  : 0;
+            case OddEffect.woodcut:
+              final stripe =
+                  ((p.x + p.y + 1) * 72 / math.min(img.width, img.height)) % 1;
+              value = stripe < y ? 1 : 0;
+            case OddEffect.dots:
+              final period = math.min(img.width, img.height) / 68;
+              final dx = ((p.x + .5) / period) % 1 - .5;
+              final dy = ((p.y + .5) / period) % 1 - .5;
+              value = dx * dx + dy * dy < y * .42 ? 1 : 0;
+            case OddEffect.contour:
+              value = (y * 10 - (y * 10).round()).abs() < .105 ? 1 : 0;
+            case OddEffect.prism:
+              value =
+                  .5 + .5 * math.cos(2 * math.pi * (y * 2 + (3 - peak) / 3));
+            case OddEffect.binary:
+              value = y >= config.threshold / 100 ? 1 : 0;
+            default:
+              value = (1.5 - (4 * y - peak).abs()).clamp(0.0, 1.0);
+          }
+          return _clamp(original * (1 - intensity) + 255 * value * intensity);
+        }
+
+        p
+          ..r = channel(p.r, 3)
+          ..g = channel(p.g, 2)
+          ..b = channel(p.b, 1);
+      }
+      return;
+    }
+    final radius = config.convKernelSize.round();
     final w = img.width;
     final h = img.height;
 
@@ -252,20 +335,20 @@ class ImageProcessor {
         //       r=right, bl=bottom-left, b=bottom, br=bottom-right
         for (int ch = 0; ch < 3; ch++) {
           final c = sample(x, y, ch).toDouble();
-          final tl = sample(x - 1, y - 1, ch).toDouble();
-          final t = sample(x, y - 1, ch).toDouble();
-          final tr = sample(x + 1, y - 1, ch).toDouble();
-          final l = sample(x - 1, y, ch).toDouble();
-          final r = sample(x + 1, y, ch).toDouble();
-          final bl = sample(x - 1, y + 1, ch).toDouble();
-          final b = sample(x, y + 1, ch).toDouble();
-          final br = sample(x + 1, y + 1, ch).toDouble();
+          final tl = sample(x - radius, y - radius, ch).toDouble();
+          final t = sample(x, y - radius, ch).toDouble();
+          final tr = sample(x + radius, y - radius, ch).toDouble();
+          final l = sample(x - radius, y, ch).toDouble();
+          final r = sample(x + radius, y, ch).toDouble();
+          final bl = sample(x - radius, y + radius, ch).toDouble();
+          final b = sample(x, y + radius, ch).toDouble();
+          final br = sample(x + radius, y + radius, ch).toDouble();
 
           double result;
-          if (type == 0) {
+          if (effect == OddEffect.emboss) {
             // 浮雕核
-            result = -tl - t - l + c + r + b + br;
-            result = result * 0.5 + 128.0; // 偏移到中灰（0~255 域）
+            result = -tl - t - l + r + b + br;
+            result = result * 0.5 + 127.5; // 偏移到中灰（0~255 域）
           } else {
             // Sobel 边缘检测
             final gx = -tl - 2 * l - bl + tr + 2 * r + br;
@@ -273,7 +356,8 @@ class ImageProcessor {
             result = math.sqrt(gx * gx + gy * gy);
           }
 
-          final blended = c * (1.0 - intensity) + result * intensity;
+          final blended =
+              c * (1.0 - intensity) + result.clamp(0.0, 255.0) * intensity;
           final p = img.getPixel(x, y);
           if (ch == 0) {
             p.r = _clamp(blended);

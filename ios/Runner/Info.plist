@@ -5,13 +5,10 @@
 	<!-- 相机权限描述：iOS 14+ 必须提供，否则访问相机时会崩溃 -->
 	<key>NSCameraUsageDescription</key>
 	<string>OddCam 需要使用您的相机来拍摄照片</string>
-	<!-- 相册读取权限描述 -->
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>OddCam 需要访问您的相册来保存拍摄的照片</string>
-	<!-- 相册写入权限描述（iOS 14+ 细粒度权限） -->
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>OddCam 需要向您的相册保存照片</string>
-
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>

@@ -1,5 +1,5 @@
 name: odd_cam
-description: "A new Flutter project."
+description: "OddCam experimental camera with live image effects."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev
@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.1.0+10
+version: 1.2.0+11
 
 environment:
   sdk: ^3.11.5
@@ -41,7 +41,7 @@ dependencies:
   # path_provider: 用于获取应用可读写的本地目录，保存拍摄的照片
   path_provider: ^2.1.4
 
-  # permission_handler: 用于在运行时请求相机和存储权限
+  # permission_handler: 用于在运行时请求相机权限
   permission_handler: ^11.3.1
 
   # image: 纯 Dart 图像处理库，用于拍下照片后在 CPU 上重新应用
@@ -69,12 +69,14 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  assets:
+    - PRIVACY.md
+    - TERMS.md
 
   # 注册自定义 GLSL 片段着色器
-  # 注意：Flutter 3.41 中路径需带 lib/ 前缀，运行时 FragmentProgram.fromAsset
-  # 仍使用相对于 lib/ 的路径（即 'shaders/convolution.frag'）
   shaders:
     - lib/shaders/convolution.frag
+    - lib/shaders/distortion.frag
 
   # To add assets to your application, add an assets section, like this:
   # assets:

@@ -1,22 +1,18 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:tools="http://schemas.android.com/tools" xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- 相机权限：必须声明才能调用摄像头 -->
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- 读取外部存储：Android 12 及以下保存照片需要 -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <!-- 写入外部存储：Android 12 及以下保存照片需要 -->
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <!-- Android 13+ 读取媒体图片权限（替代 READ_EXTERNAL_STORAGE） -->
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <!-- 网络权限（camera 插件部分功能可能需要） -->
-    <uses-permission android:name="android.permission.INTERNET" />
-
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
     <!-- 声明应用需要相机硬件，这样没有相机的设备就不会安装本应用 -->
     <uses-feature android:name="android.hardware.camera" android:required="true" />
 
     <application
-        android:label="odd_cam"
+        android:label="OddCam"
+        android:allowBackup="false"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@drawable/odd_lens">
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -1,5 +1,8 @@
 package com.oddcam.odd_cam
 
+import android.content.ContentValues
+import android.provider.MediaStore
+import java.io.File
 import android.content.res.Resources
 import android.os.Build
 import android.view.View
@@ -13,8 +16,60 @@ class MainActivity : FlutterActivity() {
     // MethodChannel 的通道名，必须与 Flutter 端一致
     private val CHANNEL = "com.oddcam.odd_cam/system_nav"
 
+    private var video: PreviewRecorder? = null
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 26) video?.finish()
+        super.onDestroy()
+    }
+
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "oddcam/video")
+            .setMethodCallHandler { call, result ->
+                if (Build.VERSION.SDK_INT >= 26) {
+                    val session = video ?: PreviewRecorder(window.decorView).also { video = it }
+                    session.handle(call, result)
+                } else {
+                    result.error("unsupported", "录像需要 Android 8.0 或更高版本", null)
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "oddcam/gallery")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "publish" || Build.VERSION.SDK_INT < 29) {
+                    result.success(null)
+                    return@setMethodCallHandler
+                }
+                val file = File(call.arguments as String)
+                Thread {
+                    val location = runCatching {
+                        val video = file.extension == "mp4"
+                        val folder = if (video) "Movies/OddCam" else "Pictures/OddCam"
+                        val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                            put(MediaStore.MediaColumns.MIME_TYPE, if (video) "video/mp4" else "image/jpeg")
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                            put(MediaStore.MediaColumns.IS_PENDING, 1)
+                        }
+                        val uri = checkNotNull(contentResolver.insert(collection, values))
+                        try {
+                            checkNotNull(contentResolver.openOutputStream(uri)).use { out ->
+                                file.inputStream().use { it.copyTo(out) }
+                            }
+                            values.clear()
+                            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                            check(contentResolver.update(uri, values, null, null) == 1)
+                        } catch (e: Exception) {
+                            contentResolver.delete(uri, null, null)
+                            throw e
+                        }
+                        "$folder/${file.name}"
+                    }.getOrNull()
+                    runOnUiThread { result.success(location) }
+                }.start()
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

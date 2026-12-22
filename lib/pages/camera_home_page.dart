@@ -3,16 +3,22 @@
 // 来源：自己定义
 // ============================================================
 
+import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/services.dart';
+import '../models/odd_effect.dart';
+import '../adjustments/distortion.dart';
 import 'dart:math' as math;
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
+
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/aspect_ratio_mode.dart';
 import '../services/image_processor.dart';
+import '../services/gallery.dart';
 import '../services/system_nav_service.dart';
 import '../widgets/camera_preview_area.dart';
 import '../widgets/control_panel.dart';
@@ -23,16 +29,172 @@ import 'picture_preview_page.dart';
 /// 相机首页
 class CameraHomePage extends StatefulWidget {
   final List<CameraDescription> cameras;
+  final VoidCallback onPolicies;
+  Widget get policyButton => IconButton(
+    tooltip: '协议与隐私',
+    icon: const Icon(Icons.info_outline, color: Colors.white),
+    onPressed: onPolicies,
+  );
 
-  const CameraHomePage({super.key, required this.cameras});
+  const CameraHomePage({
+    super.key,
+    required this.cameras,
+    required this.onPolicies,
+  });
 
   // 来源：重写 StatefulWidget.createState（Flutter SDK Widget 基类）
   @override
   State<CameraHomePage> createState() => _CameraHomePageState();
 }
 
-class _CameraHomePageState extends State<CameraHomePage> {
+class _CameraHomePageState extends State<CameraHomePage>
+    with WidgetsBindingObserver {
+  final _frameKey = GlobalKey();
+  static const _video = MethodChannel('oddcam/video');
+  bool _recording = false,
+      _changing = false,
+      _failed = false,
+      _background = false;
+  Timer? _timer;
+  int _seconds = 0;
+  ui.FragmentProgram? _program;
+  ui.FragmentProgram? _distortion;
+  final Dials _edits = {};
+  Dials get _dials => {...demoFilters[_selectedFilterIndex].dials, ..._edits};
+  bool get _missingPreview =>
+      (_effect != OddEffect.off && _program == null) ||
+      (_distortion == null && _dials.values.any((v) => v > 0));
+
+  void _resetLook() {
+    _edits.clear();
+    _selectedFilterIndex = 0;
+    _effect = OddEffect.off;
+    _brightness = _contrast = _hue = _blur = 0;
+    _saturation = _convIntensity = 100;
+    _convKernelSize = 2;
+    _threshold = 50;
+  }
+
+  void _shuffleLook() {
+    final rng = math.Random();
+    final last = _selectedFilterIndex;
+    _resetLook();
+    do {
+      _selectedFilterIndex = 1 + rng.nextInt(strangeFilters.length);
+    } while (_selectedFilterIndex == last && strangeFilters.length > 1);
+    final extra = Dial.values.where((d) => !_dials.containsKey(d)).toList()
+      ..shuffle(rng);
+    for (final dial in extra.take(2)) {
+      _edits[dial] = 15 + rng.nextDouble() * 42;
+    }
+    if (rng.nextBool()) {
+      _effect = OddEffect.values[1 + rng.nextInt(OddEffect.values.length - 1)];
+      _convIntensity = 38 + rng.nextDouble() * 38;
+    }
+  }
+
+  OddEffect _effect = OddEffect.off;
+  double _threshold = 50;
+
+  Future<void> _loadEffects() async {
+    if (!ui.ImageFilter.isShaderFilterSupported) return;
+    try {
+      final distortion = await ui.FragmentProgram.fromAsset(
+        'lib/shaders/distortion.frag',
+      );
+      if (mounted) setState(() => _distortion = distortion);
+    } catch (e) {
+      debugPrint('调节着色器加载失败 $e');
+    }
+    try {
+      final program = await ui.FragmentProgram.fromAsset(
+        'lib/shaders/convolution.frag',
+      );
+      if (mounted) setState(() => _program = program);
+    } catch (e) {
+      debugPrint('特效加载失败 $e');
+    }
+  }
+
+  Rect get _frame {
+    final box = _frameKey.currentContext!.findRenderObject()! as RenderBox;
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+
+  Future<void> _toggleVideo() async {
+    if (_changing || _isTakingPicture) return;
+    final stopping = _recording;
+    if (!stopping && _missingPreview) {
+      _showErrorSnackBar('实时特效不可用，仍可拍摄特效照片');
+      return;
+    }
+    _timer?.cancel();
+    setState(() {
+      _changing = true;
+      _recording = true;
+    });
+    try {
+      if (stopping) {
+        final file = await _video.invokeMethod<String>('stop');
+        final path = await publishCapture(file!);
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text('录像已保存到 $path')));
+        }
+      } else {
+        ScaffoldMessenger.of(context).clearSnackBars();
+        await WidgetsBinding.instance.endOfFrame;
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        if (!mounted || _background) return;
+        final rect = _frame;
+        final ratio = View.of(context).devicePixelRatio;
+        await _video.invokeMethod<void>('start', {
+          'left': (rect.left * ratio).ceil(),
+          'top': (rect.top * ratio).ceil(),
+          'right': (rect.right * ratio).floor(),
+          'bottom': (rect.bottom * ratio).floor(),
+        });
+        if (!mounted || _background) {
+          await _video.invokeMethod<String>('stop');
+          return;
+        }
+        _timer = Timer.periodic(const Duration(seconds: 1), (timer) async {
+          setState(() => _seconds = timer.tick);
+          final error = await _video.invokeMethod<String>('status');
+          if (error != null && timer.isActive) await _toggleVideo();
+        });
+      }
+    } catch (e) {
+      if (mounted) _showErrorSnackBar('录像失败 $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _changing = false;
+          _recording = _timer?.isActive ?? false;
+          _seconds = 0;
+        });
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _background = true;
+      if (_recording && !_changing) _toggleVideo();
+      final old = _controller;
+      _controller = null;
+      _isInitialized = false;
+      old?.dispose();
+    } else if (state == AppLifecycleState.resumed && _background) {
+      _background = false;
+      _initCamera();
+    }
+  }
+
   // ----------- 状态变量 -----------
+  late List<CameraDescription> _cameras = widget.cameras;
   CameraController? _controller; // 相机控制器，负责启动预览、拍照等
   int _currentCameraIndex = 0; // 当前使用的摄像头索引（0=后置，1=前置）
   bool _isPermissionGranted = false; // 相机权限是否已授予
@@ -49,9 +211,8 @@ class _CameraHomePageState extends State<CameraHomePage> {
   double _blur = 0; // 模糊：0 ~ 100（0 = 不变，内部换算成高斯 sigma）
 
   // ---------- 卷积参数（浮雕 / 边缘检测，通过 GLSL 着色器实现）----------
-  double _convKernelSize = 0; // 卷积核大小：0 = 无效果，>0 = 启用
+  double _convKernelSize = 2;
   double _convIntensity = 100; // 卷积强度：0 ~ 100
-  double _convType = 0; // 卷积类型：0 = 浮雕，1 = Sobel 边缘检测
 
   // 当前选中的滤镜索引（0 = 原片，对应 demoFilters 列表）
   int _selectedFilterIndex = 0;
@@ -64,6 +225,8 @@ class _CameraHomePageState extends State<CameraHomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _loadEffects();
     _initCamera(); // 异步初始化相机
     _loadNavBarHeight(); // 异步获取导航栏高度
   }
@@ -81,14 +244,27 @@ class _CameraHomePageState extends State<CameraHomePage> {
   // 来源：重写 State.dispose（Flutter SDK State 基类）
   @override
   void dispose() {
-    _controller?.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    if (_recording && !_changing) {
+      _video.invokeMethod<String>('stop').catchError((Object e) {
+        debugPrint('$e');
+        return null;
+      });
+    }
+    final old = _controller;
+    _controller = null;
+    old?.dispose();
     super.dispose();
   }
 
   // ----------- 初始化流程 -----------
   // 来源：自己定义
   Future<void> _initCamera() async {
-    final status = await Permission.camera.request();
+    final status = Platform.isIOS
+        ? PermissionStatus.granted
+        : await Permission.camera.request();
+    if (!mounted || _background) return;
     if (status.isDenied || status.isPermanentlyDenied) {
       if (mounted) {
         setState(() => _isPermissionGranted = false);
@@ -107,17 +283,38 @@ class _CameraHomePageState extends State<CameraHomePage> {
   // 来源：自己定义
   // 初始化 / 重新初始化相机控制器
   Future<void> _setupController(int index) async {
-    await _controller?.dispose();
+    setState(() {
+      _failed = false;
+      _isInitialized = false;
+    });
+    final old = _controller;
+    _controller = null;
+    await old?.dispose();
+    if (!mounted || _background) return;
+    if (_cameras.isEmpty) {
+      try {
+        _cameras = await availableCameras();
+      } on CameraException catch (e) {
+        debugPrint('$e');
+      }
+      if (!mounted || _background) return;
+    }
+    if (_cameras.isEmpty) {
+      setState(() => _failed = true);
+      return;
+    }
 
-    final camera = widget.cameras[index];
-    _controller = CameraController(
+    final camera = _cameras[index];
+    final controller = _controller = CameraController(
       camera,
       ResolutionPreset.high,
       enableAudio: false,
     );
 
     try {
-      await _controller!.initialize();
+      await controller.initialize();
+      if (controller != _controller) return;
+      _flashMode = controller.value.flashMode;
       if (mounted) {
         setState(() {
           _isInitialized = true;
@@ -125,7 +322,9 @@ class _CameraHomePageState extends State<CameraHomePage> {
         });
       }
     } catch (e) {
-      debugPrint('相机初始化失败: $e');
+      if (controller != _controller) return;
+      _failed = true;
+      if (mounted) setState(() {});
       if (mounted) {
         _showErrorSnackBar('相机启动失败: $e');
       }
@@ -143,11 +342,17 @@ class _CameraHomePageState extends State<CameraHomePage> {
   // 来源：自己定义
   // 切换前后摄像头
   Future<void> _switchCamera() async {
-    if (widget.cameras.length < 2) {
+    if (_cameras.length < 2) {
       _showErrorSnackBar('当前设备只有一个摄像头');
       return;
     }
-    final newIndex = _currentCameraIndex == 0 ? 1 : 0;
+    final facing = _cameras[_currentCameraIndex].lensDirection;
+    final opposite = _cameras.indexWhere(
+      (camera) => camera.lensDirection != facing,
+    );
+    final newIndex = opposite < 0
+        ? (_currentCameraIndex + 1) % _cameras.length
+        : opposite;
     await _setupController(newIndex);
   }
 
@@ -160,8 +365,12 @@ class _CameraHomePageState extends State<CameraHomePage> {
       FlashMode.always => FlashMode.off,
       _ => FlashMode.off,
     };
-    await _controller!.setFlashMode(nextMode);
-    setState(() => _flashMode = nextMode);
+    try {
+      await _controller!.setFlashMode(nextMode);
+      if (mounted) setState(() => _flashMode = nextMode);
+    } catch (e) {
+      if (mounted) _showErrorSnackBar('闪光灯不可用');
+    }
   }
 
   // 来源：自己定义
@@ -173,23 +382,19 @@ class _CameraHomePageState extends State<CameraHomePage> {
     setState(() => _isTakingPicture = true);
 
     try {
-      final directory = await getTemporaryDirectory();
-      final path =
-          '${directory.path}/${DateTime.now().millisecondsSinceEpoch}.jpg';
-
-      final XFile image = await _controller!.takePicture();
-      await File(image.path).copy(path);
-
+      final aspect = _frame.size.aspectRatio;
+      final capture = _controller!.takePicture();
       // ---- 构造 CPU 后处理配置 ----
       // 从当前选中滤镜取出 matrix / blendColor / blendMode
       final filter = demoFilters[_selectedFilterIndex];
       // 反色滤镜：blendColor 非空且 blendMode == BlendMode.difference
       final isInverse =
-          filter.blendColor != null &&
-          filter.blendMode == BlendMode.difference;
+          filter.blendColor != null && filter.blendMode == BlendMode.difference;
 
       final config = ProcessConfig(
-        srcPath: path,
+        dials: _dials,
+        srcPath: (await capture).path,
+        aspect: aspect,
         brightness: _brightness,
         contrast: _contrast,
         saturation: _saturation,
@@ -199,14 +404,13 @@ class _CameraHomePageState extends State<CameraHomePage> {
         isInverse: isInverse,
         convKernelSize: _convKernelSize,
         convIntensity: _convIntensity,
-        convType: _convType,
+        effect: _effect,
+        threshold: _threshold,
       );
 
       if (mounted) {
         await Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => PicturePreviewPage(config: config),
-          ),
+          MaterialPageRoute(builder: (_) => PicturePreviewPage(config: config)),
         );
       }
     } catch (e) {
@@ -257,12 +461,28 @@ class _CameraHomePageState extends State<CameraHomePage> {
   // 来源：重写 State.build（Flutter SDK State 基类）
   @override
   Widget build(BuildContext context) {
-    // 权限未授权 → 提示页面
-    if (!_isPermissionGranted) {
-      return const Scaffold(
+    if (_failed && _isPermissionGranted) {
+      return Scaffold(
+        appBar: AppBar(actions: [widget.policyButton]),
         backgroundColor: Colors.black,
         body: Center(
-          child: Text('未获得相机权限', style: TextStyle(color: Colors.white)),
+          child: TextButton(
+            onPressed: _initCamera,
+            child: const Text('相机不可用，点击重试'),
+          ),
+        ),
+      );
+    }
+    // 权限未授权 → 提示页面
+    if (!_isPermissionGranted) {
+      return Scaffold(
+        appBar: AppBar(actions: [widget.policyButton]),
+        backgroundColor: Colors.black,
+        body: Center(
+          child: TextButton(
+            onPressed: _initCamera,
+            child: const Text('请求相机权限'),
+          ),
         ),
       );
     }
@@ -284,32 +504,69 @@ class _CameraHomePageState extends State<CameraHomePage> {
         children: [
           // ---- 上半部分（剩余空间的 2/3）：相机取景区 ----
           Expanded(flex: 2, child: _buildCameraArea()),
-          // ---- 下半部分（剩余空间的 1/3）：参数滑条 / 滤镜面板 ----
-          Expanded(
-            flex: 1,
-            child: ControlPanel(
-              brightness: _brightness,
-              contrast: _contrast,
-              saturation: _saturation,
-              hue: _hue,
-              blur: _blur,
-              convKernelSize: _convKernelSize,
-              convIntensity: _convIntensity,
-              convType: _convType,
-              selectedFilterIndex: _selectedFilterIndex,
-              onBrightnessChanged: (v) => setState(() => _brightness = v),
-              onContrastChanged: (v) => setState(() => _contrast = v),
-              onSaturationChanged: (v) => setState(() => _saturation = v),
-              onHueChanged: (v) => setState(() => _hue = v),
-              onBlurChanged: (v) => setState(() => _blur = v),
-              onConvKernelSizeChanged: (v) =>
-                  setState(() => _convKernelSize = v),
-              onConvIntensityChanged: (v) => setState(() => _convIntensity = v),
-              onConvTypeChanged: (v) => setState(() => _convType = v),
-              onFilterSelected: (index) =>
-                  setState(() => _selectedFilterIndex = index),
+          if (_recording)
+            Expanded(
+              child: Center(
+                child: FilledButton.icon(
+                  onPressed: _changing ? null : _toggleVideo,
+                  icon: const Icon(Icons.stop_circle, color: Colors.red),
+                  label: Text(
+                    _changing
+                        ? '处理中…'
+                        : '停止录像  ${_seconds}s · ${demoFilters[_selectedFilterIndex].name}',
+                  ),
+                ),
+              ),
+            )
+          else
+            // ---- 下半部分（剩余空间的 1/3）：参数滑条 / 滤镜面板 ----
+            Expanded(
+              flex: 1,
+              child: IgnorePointer(
+                ignoring: _isTakingPicture,
+                child: ControlPanel(
+                  edits: _edits.keys.toSet(),
+                  dials: _dials,
+                  onEdit: (dial, value) => setState(() {
+                    if (value == null) {
+                      _edits.remove(dial);
+                    } else {
+                      _edits[dial] = value;
+                    }
+                  }),
+                  onReset: () => setState(_resetLook),
+                  onShuffle: () => setState(_shuffleLook),
+                  brightness: _brightness,
+                  contrast: _contrast,
+                  saturation: _saturation,
+                  hue: _hue,
+                  blur: _blur,
+                  convKernelSize: _convKernelSize,
+                  convIntensity: _convIntensity,
+                  effect: _effect,
+                  threshold: _threshold,
+                  selectedFilterIndex: _selectedFilterIndex,
+                  onBrightnessChanged: (v) => setState(() => _brightness = v),
+                  onContrastChanged: (v) => setState(() => _contrast = v),
+                  onSaturationChanged: (v) => setState(() => _saturation = v),
+                  onHueChanged: (v) => setState(() => _hue = v),
+                  onBlurChanged: (v) => setState(() => _blur = v),
+                  onConvKernelSizeChanged: (v) =>
+                      setState(() => _convKernelSize = v),
+                  onConvIntensityChanged: (v) =>
+                      setState(() => _convIntensity = v),
+                  onThresholdChanged: (v) => setState(() => _threshold = v),
+                  onEffectChanged: (v) {
+                    setState(() => _effect = v);
+                    if (v != OddEffect.off && _program == null) {
+                      _showErrorSnackBar('实时特效不可用，特效将在拍照后应用');
+                    }
+                  },
+                  onFilterSelected: (index) =>
+                      setState(() => _selectedFilterIndex = index),
+                ),
+              ),
             ),
-          ),
           // ---- 底部：系统导航栏占位（不参与 3:1 分配）----
           // 原生查询高度优先，兜底 8px（手势导航设备）
           SizedBox(height: math.max(_navBarHeight, 8)),
@@ -326,6 +583,10 @@ class _CameraHomePageState extends State<CameraHomePage> {
       children: [
         // 相机预览画面（支持画幅切换 + 实时参数效果 + 滤镜）
         CameraPreviewArea(
+          frameKey: _frameKey,
+          dials: _dials,
+          distortion: _distortion,
+          program: _program,
           controller: _controller!,
           aspectMode: _aspectMode,
           brightness: _brightness,
@@ -341,72 +602,107 @@ class _CameraHomePageState extends State<CameraHomePage> {
           // 卷积参数（浮雕 / 边缘检测，GLSL 着色器实现）
           convKernelSize: _convKernelSize,
           convIntensity: _convIntensity,
-          convType: _convType,
+          effect: _effect,
+          threshold: _threshold,
         ),
 
-        // 顶部半透明遮罩 + 画幅切换按钮 + 标题
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: Container(
-            padding: const EdgeInsets.only(top: 40, bottom: 16),
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Colors.black54, Colors.transparent],
+        if (!_recording)
+          // 顶部半透明遮罩 + 画幅切换按钮 + 标题
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: const EdgeInsets.only(top: 40, bottom: 16),
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.black54, Colors.transparent],
+                ),
               ),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const SizedBox(width: 48),
-                const Text(
-                  'OddCam  v1.1.0',
-                  style: TextStyle(
-                    color: Colors.white70,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w300,
-                    letterSpacing: 4,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  if (Platform.isAndroid)
+                    IconButton(
+                      tooltip: '静音录像',
+                      onPressed: _isTakingPicture ? null : _toggleVideo,
+                      icon: const Icon(Icons.videocam, color: Colors.redAccent),
+                    )
+                  else
+                    const SizedBox(width: 48),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text(
+                          'OddCam',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 3,
+                          ),
+                        ),
+                        Text(
+                          _missingPreview
+                              ? '部分效果仅在照片中可见'
+                              : [
+                                  demoFilters[_selectedFilterIndex].name,
+                                  if (_edits.isNotEmpty) '手调 ${_edits.length}',
+                                  if (_effect != OddEffect.off) _effect.label,
+                                ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Color(0xffceff59),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                AspectRatioButton(
-                  aspectMode: _aspectMode,
-                  onPressed: _cycleAspectRatio,
-                ),
-              ],
-            ),
-          ),
-        ),
-
-        // 底部操作栏（半透明背景）
-        Positioned(
-          bottom: 0,
-          left: 0,
-          right: 0,
-          child: Container(
-            height: 120,
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.bottomCenter,
-                end: Alignment.topCenter,
-                colors: [Colors.black87, Colors.transparent],
+                  if (!_isTakingPicture) widget.policyButton,
+                  AspectRatioButton(
+                    aspectMode: _aspectMode,
+                    onPressed: _isTakingPicture ? () {} : _cycleAspectRatio,
+                  ),
+                ],
               ),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                FlashButton(flashMode: _flashMode, onPressed: _toggleFlash),
-                ShutterButton(
-                  isTakingPicture: _isTakingPicture,
-                  onPressed: _takePicture,
+          ),
+
+        if (!_recording)
+          // 底部操作栏（半透明背景）
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              height: 120,
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [Colors.black87, Colors.transparent],
                 ),
-                SwitchCameraButton(onPressed: _switchCamera),
-              ],
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  FlashButton(flashMode: _flashMode, onPressed: _toggleFlash),
+                  ShutterButton(
+                    isTakingPicture: _isTakingPicture,
+                    onPressed: _takePicture,
+                  ),
+                  SwitchCameraButton(
+                    onPressed: _isTakingPicture ? () {} : _switchCamera,
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
       ],
     );
   }

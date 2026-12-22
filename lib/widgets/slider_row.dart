@@ -40,7 +40,7 @@ class SliderRow extends StatelessWidget {
         children: [
           // 参数名（固定宽度对齐）
           SizedBox(
-            width: 52,
+            width: 60,
             child: Text(
               label,
               style: TextStyle(
@@ -64,7 +64,9 @@ class SliderRow extends StatelessWidget {
                 divisions: divisions,
                 // 占位滑条视觉效果上不激活（拖动仍可看数值变化）
                 inactiveColor: isPlaceholder ? Colors.white12 : Colors.white24,
-                activeColor: isPlaceholder ? Colors.white24 : Colors.amber,
+                activeColor: isPlaceholder
+                    ? Colors.white24
+                    : const Color(0xffceff59),
                 onChanged: onChanged,
               ),
             ),
@@ -77,7 +79,7 @@ class SliderRow extends StatelessWidget {
               textAlign: TextAlign.end,
               style: TextStyle(
                 fontSize: 12,
-                color: isPlaceholder ? Colors.white38 : Colors.amber,
+                color: isPlaceholder ? Colors.white38 : const Color(0xffceff59),
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),

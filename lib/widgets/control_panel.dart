@@ -1,3 +1,5 @@
+import '../adjustments/distortion.dart';
+import '../models/odd_effect.dart';
 // ============================================================
 // 下方控制面板：参数滑条页 + 滤镜页（PageView 左右翻页）
 // 来源：自己定义
@@ -11,6 +13,10 @@ import 'slider_row.dart';
 /// 下方面板，包含「参数」和「滤镜」两个分页
 class ControlPanel extends StatefulWidget {
   // 调节参数（实时应用到预览）
+  final Dials dials;
+  final Set<Dial> edits;
+  final void Function(Dial, double?) onEdit;
+  final VoidCallback onShuffle, onReset;
   final double brightness;
   final double contrast;
   final double saturation;
@@ -20,7 +26,8 @@ class ControlPanel extends StatefulWidget {
   // ---------- 卷积参数（浮雕 / 边缘检测）----------
   final double convKernelSize; // 卷积核大小（0 = 无效果）
   final double convIntensity; // 卷积强度（0 ~ 100）
-  final double convType; // 卷积类型（0 = 浮雕，1 = 边缘检测）
+  final OddEffect effect;
+  final double threshold;
 
   // 当前选中的滤镜索引（-1 = 原片/不应用滤镜）
   final int selectedFilterIndex;
@@ -33,13 +40,19 @@ class ControlPanel extends StatefulWidget {
   final ValueChanged<double> onBlurChanged;
   final ValueChanged<double> onConvKernelSizeChanged;
   final ValueChanged<double> onConvIntensityChanged;
-  final ValueChanged<double> onConvTypeChanged;
+  final ValueChanged<OddEffect> onEffectChanged;
+  final ValueChanged<double> onThresholdChanged;
 
   // 滤镜选中回调（点击滤镜时通知父组件更新预览）
   final ValueChanged<int> onFilterSelected;
 
   const ControlPanel({
     super.key,
+    required this.dials,
+    required this.edits,
+    required this.onEdit,
+    required this.onShuffle,
+    required this.onReset,
     required this.brightness,
     required this.contrast,
     required this.saturation,
@@ -47,7 +60,8 @@ class ControlPanel extends StatefulWidget {
     required this.blur,
     required this.convKernelSize,
     required this.convIntensity,
-    required this.convType,
+    required this.effect,
+    required this.threshold,
     required this.selectedFilterIndex,
     required this.onBrightnessChanged,
     required this.onContrastChanged,
@@ -56,7 +70,8 @@ class ControlPanel extends StatefulWidget {
     required this.onBlurChanged,
     required this.onConvKernelSizeChanged,
     required this.onConvIntensityChanged,
-    required this.onConvTypeChanged,
+    required this.onEffectChanged,
+    required this.onThresholdChanged,
     required this.onFilterSelected,
   });
 
@@ -66,8 +81,8 @@ class ControlPanel extends StatefulWidget {
 
 class _ControlPanelState extends State<ControlPanel> {
   // PageController 控制 1/4 面板的翻页：第 0 页=参数滑条，第 1 页=滤镜
-  final PageController _pageController = PageController();
-  int _pageIndex = 0;
+  final PageController _pageController = PageController(initialPage: 1);
+  int _pageIndex = 1;
 
   @override
   void dispose() {
@@ -79,7 +94,7 @@ class _ControlPanelState extends State<ControlPanel> {
   Widget build(BuildContext context) {
     return Container(
       decoration: const BoxDecoration(
-        color: Color(0xFF1C1C1E), // 深灰黑（iOS 风格面板色）
+        color: Color(0xff141519), // 深灰黑（iOS 风格面板色）
         borderRadius: BorderRadius.only(
           topLeft: Radius.circular(16),
           topRight: Radius.circular(16),
@@ -88,32 +103,43 @@ class _ControlPanelState extends State<ControlPanel> {
       child: Column(
         children: [
           // ---- 拖动把手（纯装饰，提示这里可以滑动） ----
-          Container(
-            width: 36,
-            height: 4,
-            margin: const EdgeInsets.only(top: 8, bottom: 4),
-            decoration: BoxDecoration(
-              color: Colors.white24,
-              borderRadius: BorderRadius.circular(2),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            child: Row(
+              children: [
+                IconButton(
+                  onPressed: widget.onShuffle,
+                  tooltip: '随机组合',
+                  icon: const Icon(
+                    Icons.casino_outlined,
+                    color: Color(0xffceff59),
+                  ),
+                ),
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      children: [
+                        _buildTab(0, Icons.tune, '调节'),
+                        _buildTab(1, Icons.auto_awesome, '滤镜'),
+                        _buildTab(2, Icons.visibility, '怪效'),
+                      ],
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: widget.onReset,
+                  tooltip: '全部复原',
+                  icon: const Icon(Icons.restart_alt, color: Colors.white70),
+                ),
+              ],
             ),
           ),
-
-          // ---- 页签：参数 | 滤镜（点击也可直接翻页） ----
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _buildTab(0, Icons.tune, '参数'),
-              const SizedBox(width: 8),
-              _buildTab(1, Icons.auto_awesome, '滤镜'),
-            ],
-          ),
-
-          // ---- 翻页主体：第 0 页滑条，第 1 页滤镜 ----
           Expanded(
             child: PageView(
               controller: _pageController,
               onPageChanged: (index) => setState(() => _pageIndex = index),
-              children: [_buildSlidersPage(), _buildFiltersPage()],
+              children: [_buildSlidersPage(), _buildFiltersPage(), _oddPage()],
             ),
           ),
         ],
@@ -134,7 +160,7 @@ class _ControlPanelState extends State<ControlPanel> {
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
           color: isActive ? Colors.white24 : Colors.transparent,
           borderRadius: BorderRadius.circular(14),
@@ -167,6 +193,37 @@ class _ControlPanelState extends State<ControlPanel> {
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       children: [
+        for (final d in Dial.values)
+          Row(
+            children: [
+              Expanded(
+                child: SliderRow(
+                  label: d.label,
+                  value: widget.dials[d] ?? 0,
+                  min: 0,
+                  max: 100,
+                  onChanged: (v) => widget.onEdit(d, v),
+                  format: (v) => '${v.round()}%',
+                ),
+              ),
+              SizedBox(
+                width: 36,
+                height: 40,
+                child: widget.edits.contains(d)
+                    ? IconButton(
+                        tooltip: '恢复${d.label}预设',
+                        onPressed: () => widget.onEdit(d, null),
+                        icon: const Icon(
+                          Icons.undo,
+                          size: 17,
+                          color: Color(0xffceff59),
+                        ),
+                      )
+                    : null,
+              ),
+            ],
+          ),
+        const Divider(color: Colors.white24),
         SliderRow(
           label: '亮度',
           value: widget.brightness,
@@ -208,113 +265,162 @@ class _ControlPanelState extends State<ControlPanel> {
           format: (v) => '${v.round()}',
         ),
         // 卷积核大小：0 = 关闭卷积，>0 = 启用（着色器以 3x3 邻域计算）
-        SliderRow(
-          label: '卷积核',
-          value: widget.convKernelSize,
-          min: 0,
-          max: 9,
-          divisions: 9, // 限制为整数 0~9
-          onChanged: widget.onConvKernelSizeChanged,
-          format: (v) => v.round() == 0 ? '关' : '${v.round()}×${v.round()}',
-        ),
-        // 卷积强度：0~100，控制卷积结果与原图的混合比例
-        SliderRow(
-          label: '卷积强度',
-          value: widget.convIntensity,
-          min: 0,
-          max: 100,
-          onChanged: widget.onConvIntensityChanged,
-          format: (v) => '${v.round()}',
-        ),
-        // 卷积类型：0 = 浮雕（Emboss），1 = Sobel 边缘检测
-        SliderRow(
-          label: '卷积类型',
-          value: widget.convType,
-          min: 0,
-          max: 1,
-          divisions: 1, // 两档切换
-          onChanged: widget.onConvTypeChanged,
-          format: (v) => v.round() == 0 ? '浮雕' : '边缘',
-        ),
       ],
     );
   }
 
-  /// 第 1 页：滤镜列表（横向滚动，点击选中应用到预览）
+  Widget _oddPage() => ListView(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+    children: [
+      if (widget.effect == OddEffect.off)
+        const Padding(
+          padding: EdgeInsets.all(12),
+          child: Text(
+            '选一种怪效试试，也可以叠加滤镜。',
+            style: TextStyle(color: Colors.white60),
+          ),
+        ),
+      if (widget.effect == OddEffect.binary)
+        SliderRow(
+          label: '阈值',
+          value: widget.threshold,
+          min: 0,
+          max: 100,
+          divisions: 100,
+          onChanged: widget.onThresholdChanged,
+          format: (v) => '${v.round()}%',
+        ),
+      if (widget.effect.spatial)
+        SliderRow(
+          label: '间距',
+          value: widget.convKernelSize,
+          min: 1,
+          max: 9,
+          divisions: 8,
+          onChanged: widget.onConvKernelSizeChanged,
+          format: (v) => '${v.round()}px',
+        ),
+      if (widget.effect != OddEffect.off)
+        SliderRow(
+          label: '强度',
+          value: widget.convIntensity,
+          min: 0,
+          max: 100,
+          onChanged: widget.onConvIntensityChanged,
+          format: (v) => '${v.round()}%',
+        ),
+      Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        children: [
+          for (final e in OddEffect.values)
+            TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                foregroundColor: e == widget.effect
+                    ? Colors.black
+                    : Colors.white,
+                backgroundColor: e == widget.effect
+                    ? const Color(0xffceff59)
+                    : Colors.white10,
+              ),
+              onPressed: () => widget.onEffectChanged(e),
+              child: Text(e.label),
+            ),
+        ],
+      ),
+    ],
+  );
+
   Widget _buildFiltersPage() {
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        mainAxisExtent: 66,
+        crossAxisSpacing: 7,
+        mainAxisSpacing: 7,
+      ),
       itemCount: demoFilters.length,
       itemBuilder: (context, index) {
-        final filter = demoFilters[index];
-        // 判断当前滤镜是否被选中
-        final isSelected = widget.selectedFilterIndex == index;
-        return GestureDetector(
-          onTap: () => widget.onFilterSelected(index),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              // 选中时用半透明白色背景 + 白色边框，未选中用深灰
-              color: isSelected
-                  ? Colors.white.withValues(alpha: 0.12)
-                  : Colors.white.withValues(alpha: 0.03),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: isSelected
-                    ? Colors.white.withValues(alpha: 0.5)
-                    : Colors.transparent,
-                width: 1.5,
+        final f = demoFilters[index];
+        final active = index == widget.selectedFilterIndex;
+        return Semantics(
+          selected: active,
+          button: true,
+          child: InkWell(
+            onTap: () => widget.onFilterSelected(index),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              decoration: BoxDecoration(
+                border: Border.all(
+                  color: active ? const Color(0xffceff59) : Colors.white12,
+                  width: 1.5,
+                ),
+                borderRadius: BorderRadius.circular(12),
+                gradient: LinearGradient(
+                  colors: [
+                    f.colors.first.withValues(alpha: .26),
+                    f.colors.last.withValues(alpha: .13),
+                  ],
+                ),
               ),
-            ),
-            child: Row(
-              children: [
-                // 左侧：滤镜色块预览
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(8),
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: filter.colors,
+              child: Row(
+                children: [
+                  Container(
+                    width: 22,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(7),
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: f.colors,
+                      ),
+                    ),
+                    child: active
+                        ? const Icon(
+                            Icons.check_circle,
+                            size: 18,
+                            color: Colors.white,
+                            shadows: [Shadow(blurRadius: 5)],
+                          )
+                        : null,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          f.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: active
+                                ? const Color(0xffceff59)
+                                : Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          f.desc,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  child: Icon(
-                    isSelected ? Icons.check : Icons.image_outlined,
-                    color: Colors.white.withValues(alpha: 0.7),
-                    size: 18,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                // 右侧：滤镜名 + 描述
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        filter.name,
-                        style: TextStyle(
-                          color: isSelected ? Colors.white : Colors.white70,
-                          fontSize: 14,
-                          fontWeight: isSelected
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                        ),
-                      ),
-                      Text(
-                        filter.desc,
-                        style: const TextStyle(
-                          color: Colors.white38,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );

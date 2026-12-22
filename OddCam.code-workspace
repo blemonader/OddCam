@@ -1,0 +1,5 @@
+{
+  "folders": [{ "path": "." }],
+  "settings": { "dart.lineLength": 80, "files.encoding": "utf8" },
+  "extensions": { "recommendations": ["Dart-Code.flutter"] }
+}

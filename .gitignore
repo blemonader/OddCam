@@ -43,3 +43,14 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local credentials, signing material and IDE scratch files
+*.p12
+*.jks
+*.keystore
+key.properties
+.env
+.trae/
+/CourseDesignMVC.code-workspace
+
+/android/.kotlin/

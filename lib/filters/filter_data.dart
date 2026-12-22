@@ -14,10 +14,12 @@
 // ============================================================
 
 import 'package:flutter/material.dart';
+import '../adjustments/distortion.dart';
 
 /// 单个滤镜的数据模型
 class FilterItem {
   /// 滤镜名（显示用）
+  final Dials dials;
   final String name;
 
   /// 说明文字（显示用）
@@ -36,6 +38,7 @@ class FilterItem {
   final BlendMode? blendMode;
 
   const FilterItem({
+    this.dials = const {},
     required this.name,
     required this.desc,
     required this.colors,
@@ -58,7 +61,176 @@ const List<double> _identityMatrix = [
   0, 0, 0, 1, 0, //
 ];
 
-/// 预设滤镜列表
+// Map a luminance interval onto two ink colors, retaining some original
+// chroma for palettes that are meant to work with RGB separation.
+FilterItem _ink(
+  String name,
+  String desc,
+  int low,
+  int high,
+  Dials dials, {
+  double chroma = 0,
+}) {
+  final matrix = <double>[];
+  for (final shift in [16, 8, 0]) {
+    final a = ((low >> shift) & 255) / 255;
+    final b = ((high >> shift) & 255) / 255;
+    final gain = (b - a) * 1.25;
+    matrix.addAll([
+      gain * .299 + (shift == 16 ? chroma : 0),
+      gain * .587 + (shift == 8 ? chroma : 0),
+      gain * .114 + (shift == 0 ? chroma : 0),
+      0,
+      a - gain * .125,
+    ]);
+  }
+  matrix.addAll([0, 0, 0, 1, 0]);
+  return FilterItem(
+    name: name,
+    desc: desc,
+    colors: [Color(low), Color(high)],
+    matrix: matrix,
+    dials: dials,
+  );
+}
+
+final strangeFilters = <FilterItem>[
+  FilterItem(
+    name: '坏磁带',
+    desc: '信号漂移 · 红蓝脱轨',
+    colors: const [Color(0xff15eeee), Color(0xffff145f)],
+    // Tint survives even on devices without runtime shader support.
+    matrix: const [
+      1.17,
+      -.16,
+      .04,
+      0,
+      .04,
+      -.09,
+      1.07,
+      .1,
+      0,
+      -.035,
+      .08,
+      .06,
+      1.05,
+      0,
+      .035,
+      0,
+      0,
+      0,
+      1,
+      0,
+    ],
+    dials: const {
+      Dial.tear: 85,
+      Dial.wave: 24,
+      Dial.split: 43,
+      Dial.scan: 66,
+      Dial.ghost: 38,
+    },
+  ),
+  _ink('夜视菌落', '夜光绿 · 视野收窄', 0xff010708, 0xff92ff62, {
+    Dial.tunnel: 86,
+    Dial.scan: 38,
+    Dial.levels: 34,
+  }),
+  _ink('深海来电', '深靛到电青 · 水波回声', 0xff10052e, 0xff35f6fb, {
+    Dial.wave: 38,
+    Dial.ghost: 64,
+    Dial.tunnel: 40,
+  }),
+  _ink('血月', '黑红双色 · 镜面祭坛', 0xff100310, 0xffff3042, {
+    Dial.mirror: 100,
+    Dial.tunnel: 73,
+    Dial.levels: 38,
+  }),
+  _ink('骨瓷', '象牙白底 · 暗部翻白', 0xfffff3d7, 0xff20162d, {
+    Dial.levels: 58,
+    Dial.ghost: 26,
+  }),
+  _ink('虫洞', '紫外旋涡 · 镜头坍缩', 0xff230044, 0xffff8df5, {
+    Dial.twist: 88,
+    Dial.tunnel: 86,
+    Dial.split: 16,
+  }, chroma: .12),
+  _ink('街机幽灵', '低分辨率 · 糖果色块', 0xff360555, 0xff57ffd1, {
+    Dial.blocks: 26,
+    Dial.levels: 72,
+    Dial.scan: 30,
+  }, chroma: .32),
+  _ink('过期底片', '焦橙底片 · 高光反转', 0xff420b28, 0xffffc340, {
+    Dial.solar: 84,
+    Dial.split: 12,
+  }, chroma: .2),
+  _ink('复印事故', '蓝黑油墨 · 重复套印', 0xff080d46, 0xfffffbe3, {
+    Dial.ghost: 92,
+    Dial.levels: 92,
+  }),
+  FilterItem(
+    name: '神经串线',
+    desc: '红取绿 · 绿取蓝 · 蓝取红',
+    colors: const [Color(0xffbcff16), Color(0xff491aff)],
+    matrix: const [
+      0,
+      1.2,
+      0,
+      0,
+      -.1,
+      0,
+      0,
+      1.2,
+      0,
+      -.1,
+      1.2,
+      0,
+      0,
+      0,
+      -.1,
+      0,
+      0,
+      0,
+      1,
+      0,
+    ],
+    dials: const {Dial.split: 50, Dial.mirror: 54},
+  ),
+  FilterItem(
+    name: '酸性梦境',
+    desc: '通道相减 · 彩色日蚀',
+    colors: const [Color(0xffff2cb4), Color(0xffa0ff00)],
+    matrix: const [
+      1.6,
+      -.8,
+      .3,
+      0,
+      .05,
+      -.4,
+      1.8,
+      -.6,
+      0,
+      .08,
+      .6,
+      -1,
+      1.7,
+      0,
+      .1,
+      0,
+      0,
+      0,
+      1,
+      0,
+    ],
+    dials: const {Dial.solar: 64, Dial.twist: 38},
+  ),
+  FilterItem(
+    name: '平行房间',
+    desc: '对折现实 · 错位分身',
+    colors: const [Color(0xff9396ad), Color(0xffebdbfc)],
+    dials: const {Dial.mirror: 100, Dial.ghost: 48, Dial.split: 10},
+  ),
+];
+
 final List<FilterItem> demoFilters = [
   // 1. 原片 —— 不做任何处理
   FilterItem(
@@ -67,6 +239,7 @@ final List<FilterItem> demoFilters = [
     colors: [Color(0xFF9E9E9E), Color(0xFF616161)],
     matrix: _identityMatrix,
   ),
+  ...strangeFilters,
 
   // 2. 黑白 —— 标准灰度转换（按人眼感光权重 0.299/0.587/0.114）
   //    三行都是同样的灰度权重，RGB 三通道输出相同值 → 黑白
